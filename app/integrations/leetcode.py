@@ -10,9 +10,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
+from urllib.parse import quote
 
 import httpx
 
@@ -21,6 +24,24 @@ log = logging.getLogger("gdg.leetcode")
 
 class LeetCodeError(RuntimeError):
     """Caller-visible error. Workers should catch this and continue."""
+
+
+class LeetCodeNotFoundError(LeetCodeError):
+    """The upstream API could not find the requested LeetCode resource."""
+
+
+def is_valid_leetcode_username(username: str) -> bool:
+    """Accept Unicode usernames and common punctuation as one safe path segment.
+
+    LeetCode does not publish a complete username character specification, so
+    profile lookup remains the authority on whether the account actually exists.
+    """
+    if not username or len(username) > 50 or username in {".", ".."}:
+        return False
+    return all(
+        unicodedata.category(char)[0] in {"L", "M", "N"} or char in "._-"
+        for char in username
+    )
 
 
 @dataclass
@@ -117,7 +138,7 @@ class LeetCodeClient:
             self._cool(sess, 30)
             raise LeetCodeError(f"{path}: upstream {resp.status_code}")
         if resp.status_code == 404:
-            raise LeetCodeError(f"{path}: not found")
+            raise LeetCodeNotFoundError(f"{path}: not found")
         if resp.status_code >= 400:
             raise LeetCodeError(f"{path}: client error {resp.status_code}")
 
@@ -139,9 +160,15 @@ class LeetCodeClient:
             return False
 
     async def get_user_profile(self, username: str) -> dict:
-        data = await self._get(f"/user/{username}")
+        if not is_valid_leetcode_username(username):
+            raise LeetCodeError("invalid LeetCode username format")
+        encoded_username = quote(username, safe="._-")
+        data = await self._get(f"/user/{encoded_username}")
         if not isinstance(data, dict):
             raise LeetCodeError(f"unexpected user profile shape for {username}")
+        profile = data.get("profile")
+        if not isinstance(profile, dict) or not profile:
+            raise LeetCodeNotFoundError(f"/user/{username}: profile not found")
         return data
 
     async def get_problem(self, slug: str) -> dict:

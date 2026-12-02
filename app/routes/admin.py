@@ -12,7 +12,7 @@ import re
 from datetime import datetime
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
@@ -20,6 +20,7 @@ from ..core.auth import admin_token_for_sse, require_admin
 from ..core.sse import broadcaster
 from ..domain.models import Difficulty, Problem
 from ..domain.state import StartLockError
+from ..integrations.leetcode import LeetCodeError, LeetCodeNotFoundError, is_valid_leetcode_username
 
 
 router = APIRouter()
@@ -206,8 +207,34 @@ async def bulk_upsert(body: ParticipantsBulkIn, request: Request, _: None = Depe
             line_errors.append(f"line {idx}: needs `username,student_id`")
             continue
         rows.append((cleaned[0], cleaned[1]))
+
+    # Validate usernames before storing them or interpolating them into the
+    # upstream `/user/{username}` path. Cache duplicate checks within this batch.
+    client = request.app.state.lc_client
+    verified_rows: list[tuple[str, str]] = []
+    checked: dict[str, tuple[bool, str]] = {}
+    for username, student_id in rows:
+        if not is_valid_leetcode_username(username):
+            line_errors.append(
+                f"invalid LeetCode username {username!r}: use Unicode letters/numbers or '.', '_' and '-'."
+            )
+            continue
+        result = checked.get(username.casefold())
+        if result is None:
+            try:
+                await client.get_user_profile(username)
+                result = (True, "")
+            except LeetCodeNotFoundError:
+                result = (False, "LeetCode account not found")
+            except LeetCodeError as exc:
+                result = (False, f"Could not verify LeetCode account: {exc}")
+            checked[username.casefold()] = result
+        if result[0]:
+            verified_rows.append((username, student_id))
+        else:
+            line_errors.append(f"{username}: {result[1]}")
     try:
-        created, updated, errors, new_users = await engine.upsert_participants(rows)
+        created, updated, errors, new_users = await engine.upsert_participants(verified_rows)
     except StartLockError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -225,8 +252,7 @@ async def bulk_upsert(body: ParticipantsBulkIn, request: Request, _: None = Depe
     }
 
 
-@router.delete("/participants/{username}")
-async def delete_participant(username: str, request: Request, _: None = Depends(require_admin)) -> dict:
+async def _delete_participant(username: str, request: Request) -> dict:
     engine = request.app.state.engine
     try:
         existed = await engine.remove_participant(username)
@@ -235,6 +261,28 @@ async def delete_participant(username: str, request: Request, _: None = Depends(
     if not existed:
         raise HTTPException(status_code=404, detail="participant not found")
     return {"ok": True}
+
+
+@router.delete("/participants")
+async def delete_participant_query(
+    request: Request,
+    username: str = Query(min_length=1),
+    _: None = Depends(require_admin),
+) -> dict:
+    """Delete by query parameter so usernames containing `/` remain addressable."""
+    return await _delete_participant(username, request)
+
+
+@router.delete("/participants/{username}")
+async def delete_participant_path(
+    username: str,
+    request: Request,
+    _: None = Depends(require_admin),
+) -> dict:
+    # Keep the old endpoint for existing clients, but reject path separators.
+    if not is_valid_leetcode_username(username):
+        raise HTTPException(status_code=400, detail="invalid username path segment")
+    return await _delete_participant(username, request)
 
 
 # ---- Lifecycle controls -----------------------------------------------------

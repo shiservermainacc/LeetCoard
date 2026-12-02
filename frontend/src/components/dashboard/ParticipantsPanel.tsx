@@ -75,7 +75,8 @@ export default function ParticipantsPanel({ snapshot, token }: Props) {
 
   const remove = async (username: string) => {
     try {
-      await api(`/api/admin/participants/${encodeURIComponent(username)}`, {
+      const query = new URLSearchParams({ username });
+      await api(`/api/admin/participants?${query.toString()}`, {
         method: "DELETE",
         token,
       });
