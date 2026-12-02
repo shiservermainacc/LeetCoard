@@ -53,8 +53,14 @@ function DashboardInner({ token, onLogout }: { token: string; onLogout: () => vo
 
   if (!adminSnap) {
     return (
-      <div className="w-screen h-screen flex items-center justify-center text-ink-300">
-        正在載入 dashboard…
+      <div className="w-screen h-screen flex flex-col items-center justify-center gap-4 text-ink-300">
+        <div>{conn.error ?? "正在載入 dashboard…"}</div>
+        <button
+          onClick={onLogout}
+          className="rounded-lg bg-stage-700 px-4 py-2 text-sm text-ink-100 hover:bg-stage-600"
+        >
+          重新登入
+        </button>
       </div>
     );
   }

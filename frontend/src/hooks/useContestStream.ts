@@ -114,11 +114,32 @@ export function useContestStream(opts: UseStreamOpts) {
       void fetch(`${API_BASE}${opts.audience === "admin" ? "/api/admin/snapshot" : "/api/snapshot"}`, {
         headers: opts.audience === "admin" && opts.token ? { Authorization: `Bearer ${opts.token}` } : {},
       })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((snap) => {
-          if (snap && !cancelled) dispatch({ type: "snapshot", snapshot: snap });
+        .then((r) => {
+          if (!r.ok) {
+            dispatch({
+              type: "conn",
+              conn: {
+                connected: false,
+                error: r.status === 401
+                  ? "管理員 Token 無效或已更新，請重新登入"
+                  : `snapshot request failed (${r.status})`,
+              },
+            });
+            return null;
+          }
+          return r.json();
         })
-        .catch(() => undefined);
+        .then((snap) => {
+          if (snap && !cancelled) {
+            dispatch({ type: "snapshot", snapshot: snap });
+            dispatch({ type: "conn", conn: { connected: true, error: null } });
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            dispatch({ type: "conn", conn: { connected: false, error: "snapshot request failed" } });
+          }
+        });
 
       es = new EventSource(url);
       es.onopen = () => dispatch({ type: "conn", conn: { connected: true, error: null } });
